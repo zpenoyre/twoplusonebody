@@ -15,7 +15,7 @@ G_default=astropy.constants.G.to(u.Msun**-1 * u.AU**3 * u.yr**-2).value
 # notes: 
 # not currently consistent about q<1 for third!=0 (particularly in case m0<m1,m2)
 
-def runsim(Q,q,beta,ec,Omc,ic,omc,ab,eb,Omb,ib,omb,phase,m=1,G=G_default,kbegin=5,kend=10,recordpos=False,showplots=False):
+def runsim(Q,q,beta,ec,Omc,ic,omc,ab,eb,Omb,ib,omb,phase,m=1,G=G_default,kbegin=5,kend=10,recordpos=False,showplots=False,inttimemax=10):
     # code to be run every step of the simulation
     def heartbeat(sim_pointer):
         sim = sim_pointer.contents
@@ -57,16 +57,13 @@ def runsim(Q,q,beta,ec,Omc,ic,omc,ab,eb,Omb,ib,omb,phase,m=1,G=G_default,kbegin=
         
         if (tnow>=run['t_int'][-1]) & (run['phic'][-1]<0): # if we're heading towards next encounter record estimated interaction time
             run['t_int'][-1]=tnow-astromet.phi_to_t(run['phic'][-1],run['rpc'][-1],run['ec'][-1],(1+Q)*m,G=G)
-
-        if time.time()-start>10: # give up on simulations that take longer than 10 seconds
-            sim.stop()
             
         # stop kend periods after last interaction
         # or if binary unbound and rb>1000*rpb
-        # or give up on simulations that take longer than 10 seconds
+        # or give up on simulations that take longer than inttimemax seconds
         if (tnow>run['t_int'][-1]+kend*Ps[third]) |\
             ((tnow>run['t_int'][-1]) & (run['eb'][-1]>1) & (np.linalg.norm(rb)>1000*run['rpb'][-1])) |\
-            (time.time()-start>10):
+            (time.time()-start>inttimemax):
                 sim.stop()
 
     m1=m/(1+q)
@@ -98,7 +95,7 @@ def runsim(Q,q,beta,ec,Omc,ic,omc,ab,eb,Omb,ib,omb,phase,m=1,G=G_default,kbegin=
     #sim.integrator='janus'
     if G==G_default: # currently only works for these units, or G=1
         sim.units=('Msun', 'yr', 'AU')
-    sim.G = G #astropy.constants.G.to(u.Msun**-1 * u.AU**3 * u.yr**-2).value 
+    sim.G = G
 
     sim.add(m=m0, x=r0[0], y=r0[1], z=r0[2], vx=v0[0], vy=v0[1], vz=v0[2])
     sim.add(m=m1, x=r1[0], y=r1[1], z=r1[2], vx=v1[0], vy=v1[1], vz=v1[2])
@@ -121,7 +118,7 @@ def runsim(Q,q,beta,ec,Omc,ic,omc,ab,eb,Omb,ib,omb,phase,m=1,G=G_default,kbegin=
     run['ab']=run['rpb']/(1-run['eb'])
 
     if showplots==True: 
-        fig,grid=zpl.make_grid(2,2)
+        fig,grid=zpl.make_grid(2,2,figsize=(10,6),wspace=0.3)
         print('t0: ',elements[0],', f0: ',elements[3])
         print('Q: ',Q,', ec ',ec,' q ',q)
         print('beta: ',beta)
@@ -418,222 +415,32 @@ def inertial_frame(Om, i, om):
 
 
 
-# deprecated
-def orbital_elements(q, r, v, m=1):
-    m1=m/(1+q)
-    m2=q*m/(1+q)
-    mu=m1*m2/(m1+m2)
-    rs=np.linalg.norm(r,axis=1)
-    vs=np.linalg.norm(v,axis=1)
-    vrs=np.einsum('ij,ij->i', r[:,:], v[:,:])/rs
+
+
+def hillsmechrun(phi,beta,eb,ec,Omega,inc,omega,Q=4e6,q=1/3):
+    ts,fs,xs,ys,zs,vxs,vys,vzs=hillsmech.integrate(phi,beta,eb,ec,omega,inc,Omega)
+    #print(ts.size)
+    r0cs,v0cs,r01s,v01s,r02s,v02s=\
+            hillsmech.states(beta,ec,fs,xs,ys,zs,vxs,vys,vzs,q=q,Q=Q)
+    r12s=r02s-r01s
+    v12s=v02s-v01s
     
-    E, Lx, Ly, Lz = E_L(q, r, v, m=1)
-    a=-G*m1*m2/(2*E)
-    
-    e=np.sqrt(1+(2*E*(Lx**2+Ly**2+Lz**2))/(G**2*m1**2*m2**2*mu))
-    c_phi=(a*(1-e**2)/(e*rs)-1/e)
-    
-    s_phi=1/e*(np.sqrt(1+2*e*c_phi+e**2))*vrs/vs
-    phi=np.arctan2(s_phi,c_phi)
+    el_12s=tpob.state_to_elements(q,r12s,v12s,G=1)
+    el_01s=tpob.state_to_elements(1/(Q*(1+q)),r01s,v01s,G=1,m=(1+(1/Q))*Q)
+    el_02s=tpob.state_to_elements(q/(Q*(1+q)),r02s,v02s,G=1,m=(1+(q/Q))*Q)
+    el_0cs=tpob.state_to_elements(1/Q,r0cs,v0cs,G=1,m=(1+(1+q)/Q)*Q)
 
-    rx=r[:,0]/rs
-    ry=r[:,1]/rs
-    rz=r[:,2]/rs
+    run=astropy.table.Table()
+    run['t']=ts
+    elementnames=['a', 'e', 'phi', 'Om', 'i', 'om']
+    for i in range(len(elementnames)): run[elementnames[i]+'12']=el_12s[i,:]
+    for i in range(len(elementnames)): run[elementnames[i]+'01']=el_01s[i,:]
+    for i in range(len(elementnames)): run[elementnames[i]+'02']=el_02s[i,:]
+    for i in range(len(elementnames)): run[elementnames[i]+'0c']=el_0cs[i,:]
 
-    z1=Lx/np.sqrt(Lx**2+Ly**2+Lz**2)
-    z2=Ly/np.sqrt(Lx**2+Ly**2+Lz**2)
-    z3=Lz/np.sqrt(Lx**2+Ly**2+Lz**2)
-
-    x1=rx*np.cos(phi)+(ry*z3-z2*rz)*np.sin(phi)
-    x2=ry*np.cos(phi)+(rz*z1-z1*rx)*np.sin(phi)
-    x3=rz*np.cos(phi)+(rx*z2-z1*ry)*np.sin(phi)
-
-    y1=z2*x3-z3*x2
-    y2=z3*x1-z1*x3
-    y3=z1*x2-z2*x1
-
-    i=np.arctan2(np.sqrt(z1**2+z2**2),z3)
-    omega=np.arctan2(x3,y3)
-    Omega=np.arctan2(z1,-z2)
-
-    return a, e, phi, Omega, i, omega
-
-def old_elements_to_state(q,a,e,phi,Om,i,om,m=1):
-    r1b,v1b,r2b,v2b=binary_frame(q, a, e, phi, m=m)
-    I, J, K=inertial_frame(Om, i, om)
-
-    r1 = np.array([np.dot(r1b, I), np.dot(r1b, J), np.dot(r1b, K)])
-    v1 = np.array([np.dot(v1b, I), np.dot(v1b, J), np.dot(v1b, K)])
-
-    r2 = np.array([np.dot(r2b, I), np.dot(r2b, J), np.dot(r2b, K)])
-    v2 = np.array([np.dot(v2b, I), np.dot(v2b, J), np.dot(v2b, K)])
-    
-    return r1,v1,r2,v2
-
-def old_inertial_frame(Omega, i, omega):
-    i1=np.cos(Omega)*np.cos(omega)-np.sin(Omega)*np.cos(i)*np.sin(omega)
-    i2=-np.cos(Omega)*np.sin(omega)-np.sin(Omega)*np.cos(i)*np.cos(omega)
-    i3=np.sin(Omega)*np.sin(i)
-    I=np.array([i1, i2, i3])
-
-    j1=np.sin(Omega)*np.cos(omega)+np.cos(Omega)*np.sin(omega)*np.cos(i)
-    j2=-np.sin(Omega)*np.sin(omega)+np.cos(Omega)*np.cos(omega)*np.cos(i)
-    j3=-np.cos(Omega)*np.sin(i)
-    J=np.array([j1, j2, j3])
-
-    k1=np.sin(omega)*np.sin(i)
-    k2=np.cos(omega)*np.sin(i)
-    k3=np.cos(i)
-    K=np.array([k1, k2, k3])
-
-    return I, J, K
-  
-
-
-
-
-
-# deprecated?
-def E(m1,m2,r,v):
-    if len(r.shape)==1:
-        r,v=r[None,:],v[None,:]
-    mu = m1*m2/(m1+m2)
-    return 0.5*mu*np.linalg.norm(v,axis=1)**2-G*m1*m2/np.linalg.norm(r,axis=1)
- 
-
-# deprecated
-def dynamical_time(m1, m2, rp):
-    P=2*np.pi*np.sqrt(rp**3/(G*(m1+m2)))
-    return P
-
-
-# deprecated
-def bound(e):
-    if e<1:
-        bound=1
-    else:
-        bound=0
-
-    return bound
-
-# deprecated
-def f_to_t(m1, m2, rp, e, f, tp=0):
-
-    if e>1:
-        sh_z=np.sqrt(e**2-1)*np.sin(f)/(1+e*np.cos(f))
-        zeta=np.arcsinh(sh_z)
-        t=np.sqrt((rp/(e-1))**3/(G*(m1+m2)))*(e*sh_z-zeta)
-
-
-    elif e<1:
-        c_eta=(np.cos(f)+e)/(1+e*np.cos(f))
-        s_eta=(np.sqrt(np.absolute(1-e**2))*np.sin(f))/(1+e*np.cos(f))
-        eta=np.arctan2(s_eta,c_eta)
-        t=tp+np.sqrt((rp/np.absolute(1-e))**3/(G*(m1+m2)))*(eta-e*s_eta)
-
-    else:
-        t=tp+1/3**np.sqrt((2*rp)**3/(G*(m1+m2)))*(np.sin(f)*(2+np.cos(f))/(1+np.cos(f))) 
-
-    return t
-
-
-
-# deprecated
-def module_v(vx, vy, vz):
-    v=np.sqrt(vx**2+vy**2+vz**2)
-  
-    return v
-
-# deprecated
-def CM2(m1, m2, r1x, r1y, r1z, r2x, r2y, r2z):
-    rcx = (m1*r1x+m2*r2x)/(m1+m2)
-    rcy = (m1*r1y+m2*r2y)/(m1+m2)
-    rcz = (m1*r1z+m2*r2z)/(m1+m2)
-    
-    return rcx, rcy, rcz
-
-# deprecated
-def CM(m0, m1, m2, r0x, r0y, r0z, v0x, v0y, v0z, r1x, r1y, r1z, v1x, v1y, v1z, r2x, r2y, r2z, v2x, v2y, v2z):
-    rox=(m0*r0x+m1*r1x+m2*r2x)/(m0+m1+m2)
-    roy=(m0*r0y+m1*r1y+m2*r2y)/(m0+m1+m2)
-    roz=(m0*r0z+m1*r1z+m2*r2z)/(m0+m1+m2)
-    vox=(m0*r0x+m1*r1x+m2*r2x)/(m0+m1+m2)
-    voy=(m0*r0y+m1*r1y+m2*r2y)/(m0+m1+m2)
-    voz=(m0*r0z+m1*r1z+m2*r2z)/(m0+m1+m2)
-    
-    return rox, roy, roz, vox, voy, voz
-
-# deprecated
-def Lo(m, rx, ry, rz, vx, vy, vz, rox, roy, roz, vox, voy, voz):
-    Lx=m*((ry-roy)*(vz-voz)-(rz-roz)*(vy-voy))
-    Ly=m*((rz-roz)*(vx-vox)-(rx-rox)*(vz-voz))
-    Lz=m*((rx-rox)*(vy-voy)-(ry-roy)*(vx-vox))
-    
-    return Lx, Ly, Lz
-
-# deprecated
-def energy(m0, m1, m2, r0x, r0y, r0z, v0x, v0y, v0z, r1x, r1y, r1z, v1x, v1y, v1z, r2x, r2y, r2z, v2x, v2y, v2z):
-    K0 = 0.5*m0*(v0x**2+v0y**2+v0z**2)
-    U0 = -G*m0*m1/np.sqrt((r0x-r1x)**2+(r0y-r1y)**2+(r0z-r1z)**2)-G*m0*m2/np.sqrt((r0x-r2x)**2+(r0y-r2y)**2+(r0z-r2z)**2)
-  
-    K1 = 0.5*m1*(v1x**2+v1y**2+v1z**2)
-    U1 = -G*m1*m0/np.sqrt((r1x-r0x)**2+(r1y-r0y)**2+(r1z-r0z)**2)-G*m1*m2/np.sqrt((r1x-r2x)**2+(r1y-r2y)**2+(r1z-r2z)**2)
-  
-    K2 = 0.5*m2*(v2x**2+v2y**2+v2z**2)
-    U2 = -G*m2*m0/np.sqrt((r2x-r0x)**2+(r2y-r0y)**2+(r2z-r0z)**2)-G*m2*m1/np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2)
-
-    Utot=0.5*(U0+U1+U2)
-    Ktot=K0+K1+K2  
-    Etot=Ktot+Utot
-  
-    return Ktot, Etot
-
-# deprecated
-def binary_E_L(m1, m2, r1x, r1y, r1z, v1x, v1y, v1z, r2x, r2y, r2z, v2x, v2y, v2z):
-    mu = m1*m2/(m1+m2)
-    rx = r2x-r1x
-    ry = r2y-r1y
-    rz = r2z-r1z
-    vx = v2x-v1x
-    vy = v2y-v1y
-    vz = v2z-v1z
-    E = 0.5*mu*(vx**2+vy**2+vz**2)-G*m1*m2/np.sqrt(rx**2+ry**2+rz**2)
-    Lx = mu*(ry*vz-rz*vy)
-    Ly = mu*(rz*vx-rx*vz)
-    Lz = mu*(rx*vy-ry*vx)
-    
-    return E, Lx, Ly, Lz
-
-# deprecated
-def binary_elements(m1, m2, r1x, r1y, r1z, v1x, v1y, v1z, r2x, r2y, r2z, v2x, v2y, v2z):
-    mu=m1*m2/(m1+m2)
-    E, Lx, Ly, Lz = binary_E_L(m1, m2, r1x, r1y, r1z, v1x, v1y, v1z, r2x, r2y, r2z, v2x, v2y, v2z)
-    a=-G*m1*m2/(2*E)
-    e=np.sqrt(1+(2*E*(Lx**2+Ly**2+Lz**2))/(G**2*m1**2*m2**2*mu))
-    c_phi=(a*(1-e**2)/(e*np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2))-1/e)
-    s_phi=1/e*(np.sqrt(1+2*e*c_phi+e**2))*((r2x-r1x)*(v2x-v1x)+(r2y-r1y)*(v2y-v1y)+(r2z-r1z)*(v2z-v1z))/(np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2)*np.sqrt((v2x-v1x)**2+(v2y-v1y)**2+(v2z-v1z)**2))
-    phi=np.arctan2(s_phi,c_phi)
-
-    rx=(r2x-r1x)/np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2)
-    ry=(r2y-r1y)/np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2)
-    rz=(r2z-r1z)/np.sqrt((r2x-r1x)**2+(r2y-r1y)**2+(r2z-r1z)**2)
-
-    z1=Lx/np.sqrt(Lx**2+Ly**2+Lz**2)
-    z2=Ly/np.sqrt(Lx**2+Ly**2+Lz**2)
-    z3=Lz/np.sqrt(Lx**2+Ly**2+Lz**2)
-
-    x1=rx*np.cos(phi)+(ry*z3-z2*rz)*np.sin(phi)
-    x2=ry*np.cos(phi)+(rz*z1-z1*rx)*np.sin(phi)
-    x3=rz*np.cos(phi)+(rx*z2-z1*ry)*np.sin(phi)
-
-    y1=z2*x3-z3*x2
-    y2=z3*x1-z1*x3
-    y3=z1*x2-z2*x1
-
-    i=np.arctan2(np.sqrt(z1**2+z2**2),z3)
-    omega=np.arctan2(x3,y3)
-    Omega=np.arctan2(z1,-z2)
-
-    return a, e, phi, i, omega, Omega
-
+    run['r12']=np.linalg.norm(r12s,axis=0)
+    run['v12']=np.linalg.norm(v12s,axis=0)
+    run['r0c']=np.linalg.norm(r0cs,axis=0)
+    run['v0c']=np.linalg.norm(v0cs,axis=0)
+    return run
 
